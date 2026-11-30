@@ -274,10 +274,10 @@ in {
     };
     # The same site for the Cloudflare tunnel (/expose). Loopback only, plain
     # HTTP (Cloudflare terminates TLS at its edge), and shut unless the
-    # "exposed" switch file exists. Public viewers only watch: the header tells
-    # the app to serve the page without the record button and pan/tilt pad and to
-    # refuse /record and /ptz — unless the browser carries the owner cookie
-    # (Telegram /owner), so the owner keeps the controls while the site is public.
+    # "exposed" switch file exists. Public viewers watch and pan/tilt: the header tells
+    # the app to serve the page without the record button and to refuse /record
+    # — unless the browser carries the owner cookie (Telegram /owner). Pan/tilt
+    # stays open to every viewer.
     virtualHosts."${webHost}-public" = {
       serverName = webHost;
       listen = [ { addr = "127.0.0.1"; port = publicPort; } ];

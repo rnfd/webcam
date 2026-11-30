@@ -53,9 +53,10 @@ def exposed_on():   return _flag_get("exposed")
 
 # Owner key. While the site is public the tunnel vhost gives everyone the
 # watch-only page, and since /expose moves the one name the VPN uses too, that
-# would include the owner. Opening the private link Telegram hands out
-# (/owner, also in the /expose reply) stores this key in a cookie; requests that
-# carry it get the full page — pan/tilt and record — whichever way they arrive.
+# would include the owner. Pan/tilt is open to every viewer; recording is not.
+# Opening the private link Telegram hands out (/owner, also in the /expose reply)
+# stores this key in a cookie; requests that carry it get the record button too,
+# whichever way they arrive.
 # It lives in the state dir, so it survives restarts; /owner reset makes a new
 # one, which signs every browser out.
 _OWNER_FILE, _OWNER_COOKIE = "owner-key", "cams_owner"
@@ -974,8 +975,7 @@ _whep_base = "''" if _whep_env else ("'http://'+location.hostname+':%d'" % WEBRT
 PAGE = PAGE.replace("__WHEP_BASE__", _whep_base)
 
 def _render(cams, title, nav, public=False):
-    # Public (/expose) pages only watch: no record button, no pan/tilt pad.
-    if public: cams = [{**c, "ptz": False} for c in cams]
+    # Public (/expose) pages keep the pan/tilt pad but have no record button.
     return (PAGE.replace("__CAMS__", json.dumps(cams))
                 .replace("__TITLE__", title)
                 .replace("__NAV__", nav)
@@ -1009,11 +1009,13 @@ class H(BaseHTTPRequestHandler):
         return _OWNER_COOKIE in c and owner_key_ok(c[_OWNER_COOKIE].value)
     def _view_only(self):
         # X-Cams-Public is set by the nginx vhost the Cloudflare tunnel lands on
-        # (/expose). Requests through it watch only, unless they carry the owner key.
+        # (/expose). Requests through it may pan/tilt but not record, unless they
+        # carry the owner key.
         return self.headers.get("X-Cams-Public") == "1" and not self._owner()
     def do_POST(self):
         p, _, q = self.path.partition("?")
-        if self._view_only(): self._json({"ok": False, "error": "view only"}, 403); return
+        if p.startswith("/record") and self._view_only():
+            self._json({"ok": False, "error": "owner only"}, 403); return
         if p=="/record/start": self._json(REC.start()); return
         if p=="/record/stop":  self._json(REC.stop());  return
         if p=="/ptz":
@@ -1061,7 +1063,7 @@ def _tg_set_commands():
             {"command": "unfollow", "description": "Stop detection alerts"},
             {"command": "expose",   "description": "Make the site public — no VPN needed, view only"},
             {"command": "close",    "description": "Back to VPN only"},
-            {"command": "owner",    "description": "Your private link: pan/tilt and record even while public"},
+            {"command": "owner",    "description": "Your private link: the record button even while public"},
             {"command": "timelapse","description": "e.g. /timelapse 8h 100x — film 8h, play it 100x faster"},
             {"command": "record",   "description": "Start recording"},
             {"command": "stop",     "description": "Stop recording"},
@@ -1115,11 +1117,11 @@ HELP_TOPICS = {   # command -> (one-liner for the overview, detail for /help <co
     "unfollow": ("stop those alerts", "Stops the detection clips. Nothing else changes."),
     "expose":   ("make the site public, no VPN needed", None),   # detail below (quotes the host)
     "close":    ("back to VPN only", None),
-    "owner":    ("your private link: pan/tilt and record even while public",
+    "owner":    ("your private link: the record button even while public",
                  "Sends a private link. Open it once in each browser you use: it remembers "
-                 "that browser for a year, and from then on the site shows the pan/tilt "
-                 "pad and the record button there even while it is public (/expose) — "
-                 "everyone else still only watches. Over the VPN you have them anyway. "
+                 "that browser for a year, and from then on the site shows the record "
+                 "button there even while it is public (/expose) — everyone else can "
+                 "watch and pan/tilt but not record. Over the VPN you have it anyway. "
                  "Keep the link to yourself; /owner reset makes a new one and signs "
                  "every browser out."),
     "record":   ("start recording", None),        # detail filled in below (needs the cap)
@@ -1174,8 +1176,8 @@ def _help_detail(cmd):
         return (f"Makes https://{WEB_HOST or 'the site'} reachable from anywhere, no VPN: the "
                 "name is pointed at the Cloudflare tunnel instead of the LAN address, which "
                 "takes a minute or so to spread. Anyone with the link can then watch both "
-                "cameras — watch only: no recording, no pan/tilt from the public side "
-                "(your own /owner link keeps both). The "
+                "cameras and pan/tilt them, but not record (your own /owner link keeps "
+                "the record button). The "
                 "video itself needs a direct path to the box, so the router is told to "
                 f"forward port {MEDIA_PORT} here at the same time. The Telegram commands "
                 "work as before. It stays public until /close.")
@@ -1280,10 +1282,10 @@ def _tg_handle(text, msg_id=None):
             _tg_reply(f"⚠️ Could not point DNS at the tunnel: {why}. Still VPN-only."); return
         # the media path: without the forward the page loads but shows no video
         rwhy = _router_forward(True) if _router_ready() else "no router password on this box"
-        _tg_reply(f"🌍 Public — https://{WEB_HOST} now works without the VPN, view only "
-                  "(no recording or pan/tilt from there). DNS takes a minute or so to "
+        _tg_reply(f"🌍 Public — https://{WEB_HOST} now works without the VPN — anyone "
+                  "with the link can watch and pan/tilt, but not record. DNS takes a minute or so to "
                   "switch. /close takes it back.\n"
-                  f"🔑 To keep pan/tilt and record yourself, open this once per browser "
+                  f"🔑 To keep the record button yourself, open this once per browser "
                   f"(do not share it): {owner_link()}"
                   + (f"\n⚠️ Router: {rwhy} — the page will load but public viewers may get "
                      f"no video until {MEDIA_PORT} TCP+UDP is forwarded to {LAN_IP}." if rwhy else ""))
@@ -1293,7 +1295,7 @@ def _tg_handle(text, msg_id=None):
         if text.endswith("reset"): owner_key(rotate=True)
         _tg_reply(("🔄 New key — every browser is signed out.\n" if text.endswith("reset") else "")
                   + f"🔑 Your private link (do not share it): {owner_link()}\n"
-                  "Open it once in each browser you use; it shows the pan/tilt pad and the "
+                  "Open it once in each browser you use; it shows the "
                   "record button there even while the site is public. /owner reset revokes it.")
     elif text == "/close":
         if not _expose_ready():

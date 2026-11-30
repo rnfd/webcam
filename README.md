@@ -110,12 +110,12 @@ and `TL_MAX_HOURS` (default 24).
   (a proxied CNAME) and raises a third switch file, `exposed`, which opens a
   second nginx vhost on loopback that the tunnel's ingress lands on. The vhost
   refuses everything while the file is absent, so the tunnel route is dead the
-  moment `/close` runs, and DNS follows within a minute. Public viewers only
-  watch: the vhost marks its requests, and the app serves them a page with no
-  record button or pan/tilt pad and refuses `/record` and `/ptz`. Because the
+  moment `/close` runs, and DNS follows within a minute. Public viewers can
+  watch and pan/tilt but not record: the vhost marks its requests, and the app
+  serves them a page with no record button and refuses `/record`. Because the
   one name moves, that would include you on the VPN too, so `/owner` (also in
   the `/expose` reply) sends a private link — `/owner?k=<key>` — that stores a
-  key cookie for a year; a browser carrying it keeps the full controls either
+  key cookie for a year; a browser carrying it keeps the record button either
   way. The key is `owner-key` in the state dir; `/owner reset` replaces it. `/close` puts the LAN address back and kicks
   every WebRTC viewer through the MediaMTX API (VPN viewers reconnect on
   their own). Only the page and the WHEP signalling go through the tunnel —
