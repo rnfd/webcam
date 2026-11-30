@@ -13,7 +13,9 @@ health alerts, and delivery to Telegram/Drive.
 Run:   ./run.sh              (starts MediaMTX + this app)
 Env:   PORT WEBRTC_PORT REC_DIR FFMPEG CAM_IPS
 """
-import atexit, glob, json, os, shutil, signal, subprocess, sys, threading, time
+import atexit, glob, hmac, json, os, secrets, shutil, signal, subprocess, sys, threading, time
+import urllib.parse
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT        = int(os.environ.get("PORT", "8088"))
@@ -48,6 +50,39 @@ def _flag_set(name, on):
 def cams_enabled(): return not _flag_get("disabled")
 def follow_on():    return _flag_get("follow")
 def exposed_on():   return _flag_get("exposed")
+
+# Owner key. While the site is public the tunnel vhost gives everyone the
+# watch-only page, and since /expose moves the one name the VPN uses too, that
+# would include the owner. Opening the private link Telegram hands out
+# (/owner, also in the /expose reply) stores this key in a cookie; requests that
+# carry it get the full page — pan/tilt and record — whichever way they arrive.
+# It lives in the state dir, so it survives restarts; /owner reset makes a new
+# one, which signs every browser out.
+_OWNER_FILE, _OWNER_COOKIE = "owner-key", "cams_owner"
+_owner_cache = None
+def owner_key(rotate=False):
+    global _owner_cache
+    if _owner_cache and not rotate: return _owner_cache
+    path = _flag(_OWNER_FILE)
+    if not rotate:
+        try:
+            with open(path) as f: k = f.read().strip()
+            if k: _owner_cache = k; return k
+        except OSError: pass
+    k = secrets.token_urlsafe(24)
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f: f.write(k + "\n")
+        os.replace(tmp, path)
+    except OSError as e:
+        print(f"owner: cannot store the key ({e}); it lasts until restart")
+    _owner_cache = k
+    return k
+
+def owner_key_ok(k): return bool(k) and hmac.compare_digest(k.encode(), owner_key().encode())
+def owner_link(): return f"https://{WEB_HOST}/owner?k={owner_key()}" if WEB_HOST else None
 
 # -------------------- /expose and /close: the site without the VPN --------------------
 # WEB_HOST normally resolves to LAN_IP, reachable only over the LAN or the VPN.
@@ -964,17 +999,20 @@ class H(BaseHTTPRequestHandler):
         b=json.dumps(obj).encode(); self.send_response(code)
         self.send_header("Content-Type","application/json"); self.send_header("Cache-Control","no-store")
         self.send_header("Content-Length",str(len(b))); self.end_headers(); self.wfile.write(b)
-    def _public(self):
-        # Set by the nginx vhost the Cloudflare tunnel lands on (/expose); that
-        # vhost also refuses /record and /ptz itself, this is the second lock.
-        return self.headers.get("X-Cams-Public") == "1"
+    def _owner(self):
+        try: c = SimpleCookie(self.headers.get("Cookie", ""))
+        except Exception: return False
+        return _OWNER_COOKIE in c and owner_key_ok(c[_OWNER_COOKIE].value)
+    def _view_only(self):
+        # X-Cams-Public is set by the nginx vhost the Cloudflare tunnel lands on
+        # (/expose). Requests through it watch only, unless they carry the owner key.
+        return self.headers.get("X-Cams-Public") == "1" and not self._owner()
     def do_POST(self):
         p, _, q = self.path.partition("?")
-        if self._public(): self._json({"ok": False, "error": "view only"}, 403); return
+        if self._view_only(): self._json({"ok": False, "error": "view only"}, 403); return
         if p=="/record/start": self._json(REC.start()); return
         if p=="/record/stop":  self._json(REC.stop());  return
         if p=="/ptz":
-            import urllib.parse
             a = urllib.parse.parse_qs(q)
             try: n = int(a.get("n", ["0"])[0])
             except ValueError: n = 0
@@ -982,11 +1020,20 @@ class H(BaseHTTPRequestHandler):
             self._json(r, 200 if r.get("ok") else 400); return
         self.send_error(404)
     def do_GET(self):
-        p=self.path.split("?",1)[0]
-        pages = PUBLIC_PAGES if self._public() else PAGES
+        p, _, q = self.path.partition("?")
+        if p=="/owner":                  # the private link from Telegram: remember this browser
+            if not owner_key_ok(urllib.parse.parse_qs(q).get("k", [""])[0]):
+                self.send_error(403); return
+            self.send_response(303)
+            self.send_header("Set-Cookie", f"{_OWNER_COOKIE}={owner_key()}; Path=/; Max-Age=31536000; "
+                                           "Secure; HttpOnly; SameSite=Lax")
+            self.send_header("Location", "/"); self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0"); self.end_headers(); return
+        pages = PUBLIC_PAGES if self._view_only() else PAGES
         if p in pages:
             b=pages[p]; self.send_response(200)
             self.send_header("Content-Type","text/html; charset=utf-8"); self.send_header("Content-Length",str(len(b)))
+            self.send_header("Cache-Control","no-store")    # differs with the owner cookie
             self.end_headers(); self.wfile.write(b); return
         if p=="/status": self._json(REC.status()); return
         self.send_error(404)
@@ -1010,6 +1057,7 @@ def _tg_set_commands():
             {"command": "unfollow", "description": "Stop detection alerts"},
             {"command": "expose",   "description": "Make the site public — no VPN needed, view only"},
             {"command": "close",    "description": "Back to VPN only"},
+            {"command": "owner",    "description": "Your private link: pan/tilt and record even while public"},
             {"command": "timelapse","description": "e.g. /timelapse 8h 100x — film 8h, play it 100x faster"},
             {"command": "record",   "description": "Start recording"},
             {"command": "stop",     "description": "Stop recording"},
@@ -1063,6 +1111,13 @@ HELP_TOPICS = {   # command -> (one-liner for the overview, detail for /help <co
     "unfollow": ("stop those alerts", "Stops the detection clips. Nothing else changes."),
     "expose":   ("make the site public, no VPN needed", None),   # detail below (quotes the host)
     "close":    ("back to VPN only", None),
+    "owner":    ("your private link: pan/tilt and record even while public",
+                 "Sends a private link. Open it once in each browser you use: it remembers "
+                 "that browser for a year, and from then on the site shows the pan/tilt "
+                 "pad and the record button there even while it is public (/expose) — "
+                 "everyone else still only watches. Over the VPN you have them anyway. "
+                 "Keep the link to yourself; /owner reset makes a new one and signs "
+                 "every browser out."),
     "record":   ("start recording", None),        # detail filled in below (needs the cap)
     "stop":     ("stop recording",
                  "Stops the recording. The file is finalised, converted to MP4, "
@@ -1084,7 +1139,7 @@ HELP_TOPICS = {   # command -> (one-liner for the overview, detail for /help <co
 HELP_ALIASES = {"rec": "record", "start": "record", "tl": "timelapse"}
 HELP_GROUPS = [("Cameras", ["enable", "disable"]),
                ("Alerts", ["follow", "unfollow"]),
-               ("Access", ["expose", "close"]),
+               ("Access", ["expose", "close", "owner"]),
                ("Recording", ["record", "stop"]),
                ("Timelapse", ["timelapse"]),
                ("Info", ["status", "clear", "help"])]
@@ -1115,7 +1170,8 @@ def _help_detail(cmd):
         return (f"Makes https://{WEB_HOST or 'the site'} reachable from anywhere, no VPN: the "
                 "name is pointed at the Cloudflare tunnel instead of the LAN address, which "
                 "takes a minute or so to spread. Anyone with the link can then watch both "
-                "cameras — watch only: no recording, no pan/tilt from the public side. The "
+                "cameras — watch only: no recording, no pan/tilt from the public side "
+                "(your own /owner link keeps both). The "
                 "video itself needs a direct path to the box, so the router is told to "
                 f"forward port {MEDIA_PORT} here at the same time. The Telegram commands "
                 "work as before. It stays public until /close.")
@@ -1222,9 +1278,19 @@ def _tg_handle(text, msg_id=None):
         rwhy = _router_forward(True) if _router_ready() else "no router password on this box"
         _tg_reply(f"🌍 Public — https://{WEB_HOST} now works without the VPN, view only "
                   "(no recording or pan/tilt from there). DNS takes a minute or so to "
-                  "switch. /close takes it back."
+                  "switch. /close takes it back.\n"
+                  f"🔑 To keep pan/tilt and record yourself, open this once per browser "
+                  f"(do not share it): {owner_link()}"
                   + (f"\n⚠️ Router: {rwhy} — the page will load but public viewers may get "
                      f"no video until {MEDIA_PORT} TCP+UDP is forwarded to {LAN_IP}." if rwhy else ""))
+    elif text in ("/owner", "/owner reset"):
+        if not WEB_HOST:
+            _tg_reply("⚠️ No site name is configured on this box."); return
+        if text.endswith("reset"): owner_key(rotate=True)
+        _tg_reply(("🔄 New key — every browser is signed out.\n" if text.endswith("reset") else "")
+                  + f"🔑 Your private link (do not share it): {owner_link()}\n"
+                  "Open it once in each browser you use; it shows the pan/tilt pad and the "
+                  "record button there even while the site is public. /owner reset revokes it.")
     elif text == "/close":
         if not _expose_ready():
             _tg_reply("⚠️ Public access is not set up on this box."); return
