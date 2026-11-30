@@ -1025,7 +1025,12 @@ def _tg_snap_reply(caption):
     fd, path = tempfile.mkstemp(suffix=".jpg"); os.close(fd)
     ok = False
     try:
+        # No stream probing (ffmpeg's default spends ~2 s analysing before the
+        # first frame) and keyframes only, so the one frame is never a grey,
+        # half-decoded P-frame: ~2 s instead of ~4 s, bounded by the GOP.
         subprocess.run([FFMPEG, "-loglevel", "error", "-rtsp_transport", "tcp",
+                        "-analyzeduration", "0", "-probesize", "32k", "-an",
+                        "-skip_frame", "nokey",
                         "-i", "rtsp://localhost:8554/composite", "-frames:v", "1",
                         "-q:v", "3", "-y", path], check=True, timeout=15)
         if os.path.getsize(path) > 0:
