@@ -902,20 +902,24 @@ CAMS.forEach(function(c){
       el.addEventListener('contextmenu',function(e){ e.preventDefault(); });
     });
   }
-  p.q.classList.add('on');
   // HD is the camera's main stream, copied through untouched; SD is its small
   // stream, for a link that cannot carry the real one. Switching restarts the
-  // player on the other path.
+  // player on the other path. The choice sticks per camera in this browser, on
+  // the combined page and the single-camera link alike.
+  var qKey='cam-q-'+p.hd;
+  var showQ=function(){ p.q.textContent=(p.path===p.hd)?'HD':'SD'; p.q.classList.toggle('on',p.path===p.hd); };
+  try{ if(localStorage.getItem(qKey)==='sd') p.path=p.sd; }catch(_){}
+  showQ();
   p.q.onclick=function(){
     p.path = (p.path===p.hd) ? p.sd : p.hd;
-    p.q.textContent = (p.path===p.hd) ? 'HD' : 'SD';
-    p.q.classList.toggle('on', p.path===p.hd);
+    showQ();
+    try{ if(p.path===p.sd) localStorage.setItem(qKey,'sd'); else localStorage.removeItem(qKey); }catch(_){}
     note(p,'switching…');
     try{ p.pc && p.pc.close(); }catch(_){}
     setup(p);
   };
   p.spk.onclick=function(){ listen(p); };
-  players.push(p); setup(p);            // HD, autoplays muted; tap 🔊 for audio
+  players.push(p); setup(p);            // HD (or the saved SD), autoplays muted; tap 🔊 for audio
 });
 if(CAMS.length<2) grid.classList.add('one');
 function move(p,op){
