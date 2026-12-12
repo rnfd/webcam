@@ -104,44 +104,16 @@ and `TL_MAX_HOURS` (default 24).
   bot delete (it notes what it sends in `tg-sent.json`, since a bot cannot read
   chat history). Both switches are files in `/var/lib/cams-state`, shared
   with the MediaMTX service through the `cams` group, so they survive a restart.
-- **Public access:** the site is normally VPN-only — `cam.axonpipe.com` is a
-  plain DNS record pointing at the box's LAN address. `/expose` makes it
-  reachable from anywhere: it repoints that record at the Cloudflare tunnel
-  (a proxied CNAME) and raises a third switch file, `exposed`, which opens a
-  second nginx vhost on loopback that the tunnel's ingress lands on. The vhost
-  refuses everything while the file is absent, so the tunnel route is dead the
-  moment `/close` runs, and DNS follows within a minute. Public viewers can
-  watch and pan/tilt but not record: the vhost marks its requests, and the app
-  serves them a page with no record button and refuses `/record`. Because the
-  one name moves, that would include you on the VPN too, so `/owner` (also in
-  the `/expose` reply) sends a private link — `/owner?k=<key>` — that stores a
-  key cookie for a year; a browser carrying it keeps the record button either
-  way. The key is `owner-key` in the state dir; `/owner reset` replaces it. `/close` puts the LAN address back and kicks
-  every WebRTC viewer through the MediaMTX API (VPN viewers reconnect on
-  their own). Only the page and the WHEP signalling go through the tunnel —
-  the WebRTC media needs a direct path to the box on 8189. MediaMTX advertises
-  `ssh.axonpipe.com` (the DDNS name the host keeps pointed at its public IPv4
-  and IPv6, resolved per session) next to the LAN address, and `/expose` opens
-  the way in on the Linksys router (JNAP API, admin password in
-  `/etc/cams/router.env`): a single-port forward of 8189 TCP+UDP to the box
-  and an IPv6 firewall pinhole for the same port; `/close` removes both.
-  Without that file the commands still work but the forward has to be made by
-  hand, or public viewers get the page with no video. `/status` says which
-  mode is on.
 
 ## Configuration
 
 Edit the `let` block in `cams.nix` (camera IPs, credentials, streams, host).
-State (the `/disable`, `/follow` and `/expose` switches) lives in `/var/lib/cams-state`.
+State (the `/disable` and `/follow` switches) lives in `/var/lib/cams-state`.
 Secrets live outside the repo, in root-only files:
 
 - `/etc/cams/telegram.env` — `TELEGRAM_BOT_TOKEN=` and `TELEGRAM_CHAT_ID=`
-- `/etc/cams/router.env` — `ROUTER_PASS=` (Linksys admin password) so `/expose`
-  can forward the WebRTC media port on the router
 - `/etc/cams/rclone.conf` — rclone Google Drive remote named `gdrive`
 - `/etc/cams/acme-cloudflare.env` — `CF_DNS_API_TOKEN=` for the HTTPS cert
-- `/etc/cloudflare-ddns.token` — bare Cloudflare token (Zone:DNS:Edit) that
-  `/expose` and `/close` move the DNS record with; shared with the host's DDNS timer
 
 ## Install (NixOS)
 
